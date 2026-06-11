@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Monitor CAN - Scania</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: monospace; font-size: 13px; background: #1a1a1a; color: #e0e0e0; padding: 1rem; }
+h1 { font-size: 16px; margin-bottom: 1rem; color: #fff; }
+.toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 1rem; flex-wrap: wrap; }
+button { background: #333; color: #e0e0e0; border: 1px solid #555; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+button:hover { background: #444; }
+button:disabled { opacity: 0.4; cursor: default; }
+.status { padding: 4px 12px; border-radius: 6px; font-size: 12px; font-weight: bold; }
+.disconnected { background: #3a1a1a; color: #f87171; }
+.connected { background: #1a3a1a; color: #4ade80; }
+.counter { font-size: 12px; color: #888; margin-left: auto; }
+.wrap { max-height: 500px; overflow-y: auto; border: 1px solid #333; border-radius: 6px; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+thead th { font-size: 11px; color: #888; font-weight: bold; text-align: left; padding: 6px 8px; border-bottom: 1px solid #333; position: sticky; top: 0; background: #1a1a1a; }
+tbody tr { border-bottom: 1px solid #2a2a2a; transition: background 0.3s; }
+tbody tr.flash { background: #3a2a00; }
+tbody td { padding: 5px 8px; font-family: monospace; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.col-idx { width: 36px; color: #555; }
+.col-id { width: 120px; font-weight: bold; color: #60a5fa; }
+.col-dlc { width: 40px; text-align: center; color: #aaa; }
+.col-data { width: auto; }
+.col-count { width: 60px; text-align: right; color: #888; }
+.byte { display: inline-block; min-width: 22px; text-align: center; }
+.changed { color: #fbbf24; font-weight: bold; }
+.no-data { text-align: center; padding: 2rem; color: #555; }
+.info { background: #1a2a3a; border-radius: 6px; padding: 0.75rem 1rem; margin-bottom: 1rem; font-size: 12px; color: #60a5fa; line-height: 1.7; }
+</style>
+</head>
+<body>
+
+<h1>🚛 Monitor CAN - Scania</h1>
+
+<div class="info" id="infoBox">
+  <strong>Como usar:</strong><br>
+  1. Feche o Arduino IDE completamente<br>
+  2. Clique em <strong>Conectar</strong> e selecione a porta COM do Arduino<br>
+  3. Se nada aparecer, aperte o botão Reset no Arduino<br>
+  4. Bytes em <span style="color:#fbbf24">amarelo</span> = dados que mudaram
+</div>
+
+<div class="toolbar">
+  <button id="btnConnect" onclick="conectar()">🔌 Conectar</button>
+  <button id="btnClear" onclick="limpar()" disabled>🗑 Limpar</button>
+  <span class="status disconnected" id="statusBadge">Desconectado</span>
+  <span class="counter" id="counter">0 IDs | 0 msgs</span>
+</div>
+
+<div class="wrap">
+  <table>
+    <thead>
+      <tr>
+        <th class="col-idx">#</th>
+        <th class="col-id">ID</th>
+        <th class="col-dlc">DLC</th>
+        <th class="col-data">D0 &nbsp; D1 &nbsp; D2 &nbsp; D3 &nbsp; D4 &nbsp; D5 &nbsp; D6 &nbsp; D7</th>
+        <th class="col-count">Msgs</th>
+      </tr>
+    </thead>
+    <tbody id="tbody">
+      <tr><td colspan="5" class="no-data">Aguardando conexão...</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<script>
+let port, reader, entries = [], totalMsgs = 0, buffer = '';
+
+async function conectar() {
+  if (!('serial' in navigator)) {
+    alert('Web Serial não suportado!\nUse Google Chrome ou Microsoft Edge.');
+    return;
+  }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    document.getElementById('btnConnect').textContent = '❌ Desconectar';
+    document.getElementById('btnConnect').onclick = desconectar;
+    document.getElementById('btnClear').disabled = false;
+    document.getElementById('statusBadge').textContent = 'Conectado ✓';
+    document.getElementById('statusBadge').className = 'status connected';
+    ler();
+  } catch(e) { console.log(e); }
+}
+
+async function desconectar() {
+  try { if(reader) await reader.cancel(); await port.close(); } catch(e){}
+  document.getElementById('btnConnect').textContent = '🔌 Conectar';
+  document.getElementById('btnConnect').onclick = conectar;
+  document.getElementById('statusBadge').textContent = 'Desconectado';
+  document.getElementById('statusBadge').className = 'status disconnected';
+}
+
+async function ler() {
+  const decoder = new TextDecoderStream();
+  port.readable.pipeTo(decoder.writable);
+  reader = decoder.readable.getReader();
+  try {
+    while(true) {
+      const { value, done } = await reader.read();
+      if(done) break;
+      buffer += value;
+      let lines = buffer.split('\n');
+      buffer = lines.pop();
+      lines.forEach(processar);
+    }
+  } catch(e){}
+}
+
+function processar(linha) {
+  linha = linha.trim();
+  const m = linha.match(/ID:\s*(0x[0-9A-Fa-f]+)\s*\|\s*DLC:\s*(\d+)\s*\|\s*([\dA-Fa-f\s]+)/);
+  if(!m) return;
+  totalMsgs++;
+  const id = m[1].toUpperCase();
+  const dlc = parseInt(m[2]);
+  const bytes = m[3].trim().split(/\s+/).slice(0, dlc);
+  const idx = entries.findIndex(e => e.id === id);
+  if(idx === -1) {
+    entries.push({ id, dlc, bytes, count: 1 });
+    renderLinha(entries.length - 1);
+  } else {
+    const prev = entries[idx].bytes.slice();
+    entries[idx].bytes = bytes;
+    entries[idx].dlc = dlc;
+    entries[idx].count++;
+    atualizarLinha(idx, prev);
+  }
+  document.getElementById('counter').textContent = entries.length + ' IDs | ' + totalMsgs + ' msgs';
+}
+
+function renderLinha(i) {
+  const tbody = document.getElementById('tbody');
+  if(entries.length === 1) tbody.innerHTML = '';
+  const tr = document.createElement('tr');
+  tr.id = 'row-' + i;
+  tr.innerHTML = buildRow(i, null);
+  tbody.appendChild(tr);
+}
+
+function atualizarLinha(i, prev) {
+  const tr = document.getElementById('row-' + i);
+  if(!tr) return;
+  tr.innerHTML = buildRow(i, prev);
+  tr.classList.add('flash');
+  setTimeout(() => tr.classList.remove('flash'), 400);
+}
+
+function buildRow(i, prev) {
+  const e = entries[i];
+  const byteCells = Array.from({length: 8}, (_, k) => {
+    if(k >= e.dlc) return '<span class="byte" style="color:#444">--</span>';
+    const changed = prev && prev[k] !== e.bytes[k];
+    return '<span class="byte ' + (changed ? 'changed' : '') + '">' + (e.bytes[k] || '--') + '</span>';
+  }).join(' ');
+  return '<td class="col-idx">' + (i+1) + '</td><td class="col-id">' + e.id + '</td><td class="col-dlc">' + e.dlc + '</td><td class="col-data">' + byteCells + '</td><td class="col-count">' + e.count + '</td>';
+}
+
+function limpar() {
+  entries = []; totalMsgs = 0; buffer = '';
+  document.getElementById('tbody').innerHTML = '<tr><td colspan="5" class="no-data">Aguardando mensagens...</td></tr>';
+  document.getElementById('counter').textContent = '0 IDs | 0 msgs';
+}
+</script>
+</body>
+</html>
